@@ -380,30 +380,31 @@ export function useInventory() {
 
   const updateItem = useCallback(
     (id: string, patch: Partial<InventoryItem>) => {
-      let updated: InventoryItem | null = null;
-      setItems((prev) =>
-        prev.map((item) => {
-          if (item.id !== id) return item;
-          updated = {
-            ...item,
-            ...patch,
-            id: item.id,
-            room_id: activeRoomIdRef.current,
-            updated_at: new Date().toISOString(),
-          };
-          return updated;
-        })
+      const existing = itemsRef.current.find((item) => item.id === id);
+      if (!existing) return;
+
+      const updated: InventoryItem = {
+        ...existing,
+        ...patch,
+        id: existing.id,
+        room_id: activeRoomIdRef.current,
+        updated_at: new Date().toISOString(),
+      };
+      const next = itemsRef.current.map((item) =>
+        item.id === id ? updated : item
       );
-      if (updated) {
-        void pushUpsert(updated);
-      }
+      itemsRef.current = next;
+      setItems(next);
+      void pushUpsert(updated);
     },
     [pushUpsert]
   );
 
   const deleteItem = useCallback(
     (id: string) => {
-      setItems((prev) => prev.filter((item) => item.id !== id));
+      const next = itemsRef.current.filter((item) => item.id !== id);
+      itemsRef.current = next;
+      setItems(next);
       void pushDelete([id]);
     },
     [pushDelete]
@@ -411,27 +412,27 @@ export function useInventory() {
 
   const adjustQuantity = useCallback(
     (id: string, delta: number) => {
-      let updated: InventoryItem | null = null;
-      setItems((prev) =>
-        prev.map((item) => {
-          if (item.id !== id) return item;
-          const nextQty = Math.max(0, item.quantity + delta);
-          const suggestedBring =
-            item.min_threshold > 0 && nextQty < item.min_threshold
-              ? Math.max(1, item.min_threshold - nextQty + 1)
-              : item.bring_qty;
-          updated = {
-            ...item,
-            quantity: nextQty,
-            bring_qty: suggestedBring,
-            updated_at: new Date().toISOString(),
-          };
-          return updated;
-        })
+      const existing = itemsRef.current.find((item) => item.id === id);
+      if (!existing) return;
+
+      const nextQty = Math.max(0, existing.quantity + delta);
+      const suggestedBring =
+        existing.min_threshold > 0 && nextQty < existing.min_threshold
+          ? Math.max(1, existing.min_threshold - nextQty + 1)
+          : existing.bring_qty;
+      const updated: InventoryItem = {
+        ...existing,
+        quantity: nextQty,
+        bring_qty: suggestedBring,
+        room_id: activeRoomIdRef.current,
+        updated_at: new Date().toISOString(),
+      };
+      const next = itemsRef.current.map((item) =>
+        item.id === id ? updated : item
       );
-      if (updated) {
-        void pushUpsert(updated);
-      }
+      itemsRef.current = next;
+      setItems(next);
+      void pushUpsert(updated);
     },
     [pushUpsert]
   );
@@ -485,21 +486,22 @@ export function useInventory() {
       const changed: InventoryItem[] = [];
       const now = new Date().toISOString();
 
-      setItems((prev) =>
-        prev.map((item) => {
-          if (!idSet.has(item.id) || item.packed === packed) return item;
-          const next = {
-            ...item,
-            packed,
-            bring_qty: getSuggestedBringQty(item),
-            updated_at: now,
-          };
-          changed.push(next);
-          return next;
-        })
-      );
+      const nextList = itemsRef.current.map((item) => {
+        if (!idSet.has(item.id) || item.packed === packed) return item;
+        const next: InventoryItem = {
+          ...item,
+          packed,
+          bring_qty: getSuggestedBringQty(item),
+          room_id: activeRoomIdRef.current,
+          updated_at: now,
+        };
+        changed.push(next);
+        return next;
+      });
 
       if (changed.length > 0) {
+        itemsRef.current = nextList;
+        setItems(nextList);
         void pushBulkUpsert(changed);
       }
     },
@@ -516,40 +518,42 @@ export function useInventory() {
     const now = new Date().toISOString();
     const updatedBatch: InventoryItem[] = [];
     const deletedOneOffIds: string[] = [];
+    const nextList: InventoryItem[] = [];
 
-    setItems((prev) => {
-      const next: InventoryItem[] = [];
-      for (const item of prev) {
-        if (!item.packed) {
-          next.push(item);
-          continue;
-        }
-        if (item.is_one_off) {
-          deletedOneOffIds.push(item.id);
-          continue;
-        }
-        const restocked: InventoryItem =
-          item.tracking_mode === 'level'
-            ? {
-                ...item,
-                level: 'full',
-                manual_bring: false,
-                packed: false,
-                updated_at: now,
-              }
-            : {
-                ...item,
-                quantity: item.quantity + getSuggestedBringQty(item),
-                manual_bring: false,
-                packed: false,
-                bring_qty: 1,
-                updated_at: now,
-              };
-        updatedBatch.push(restocked);
-        next.push(restocked);
+    for (const item of itemsRef.current) {
+      if (!item.packed) {
+        nextList.push(item);
+        continue;
       }
-      return next;
-    });
+      if (item.is_one_off) {
+        deletedOneOffIds.push(item.id);
+        continue;
+      }
+      const restocked: InventoryItem =
+        item.tracking_mode === 'level'
+          ? {
+              ...item,
+              level: 'full',
+              manual_bring: false,
+              packed: false,
+              room_id: activeRoomIdRef.current,
+              updated_at: now,
+            }
+          : {
+              ...item,
+              quantity: item.quantity + getSuggestedBringQty(item),
+              manual_bring: false,
+              packed: false,
+              bring_qty: 1,
+              room_id: activeRoomIdRef.current,
+              updated_at: now,
+            };
+      updatedBatch.push(restocked);
+      nextList.push(restocked);
+    }
+
+    itemsRef.current = nextList;
+    setItems(nextList);
 
     if (updatedBatch.length > 0) {
       void pushBulkUpsert(updatedBatch);

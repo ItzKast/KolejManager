@@ -105,7 +105,9 @@ export function loadLocalItems(): InventoryItem[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.map(sanitizeItem).filter((i): i is InventoryItem => i !== null);
+    return parsed
+      .map((item) => sanitizeItem(item))
+      .filter((i): i is InventoryItem => i !== null);
   } catch {
     return [];
   }
